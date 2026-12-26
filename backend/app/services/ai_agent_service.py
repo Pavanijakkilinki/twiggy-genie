@@ -647,7 +647,8 @@ async def run_ai_genie_chat(
         history=history,
         language_preference=language_preference,
         providers=providers,
-        target_mcp_url=mcp_url or settings.MCP_SERVER_URL,
+        target_mcp_url=(mcp_url or settings.MCP_SERVER_URL).strip().removesuffix("/mcp/")
+        + ("/mcp" if (mcp_url or settings.MCP_SERVER_URL).strip().endswith("/mcp/") else ""),
         httpx_client_factory=httpx_client_factory,
     )
 

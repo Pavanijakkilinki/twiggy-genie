@@ -1,5 +1,6 @@
 """Authenticated AI Genie chat and persistent conversation-history routes."""
 
+import os
 from typing import List, Optional
 
 from fastapi import APIRouter, Body, Depends, Request, status
@@ -40,6 +41,46 @@ from app.utils.exceptions import AppError
 from app.utils.language import normalize_language_preference
 
 router = APIRouter(prefix="/api/chat", tags=["AI Genie"])
+
+
+def _normalize_mcp_url(url: str) -> str:
+    """Normalize an MCP endpoint URL without trailing slash on /mcp/."""
+    cleaned = (url or "").strip()
+    if cleaned.endswith("/mcp/"):
+        cleaned = cleaned[:-1]
+    return cleaned
+
+
+def resolve_mcp_url(request: Request) -> str:
+    """Resolve the exact MCP endpoint URL without triggering proxy HTTP 301 redirects.
+
+    Priority:
+    1. If MCP_SERVER_URL is explicitly configured to a non-default value, use it
+       (normalized so /mcp/ becomes /mcp).
+    2. When running inside Railway (RAILWAY_PUBLIC_DOMAIN set), call the local
+       loopback Uvicorn listener (http://127.0.0.1:$PORT/mcp) to bypass edge TLS
+       redirects and external network hops.
+    3. Otherwise derive from request.base_url, honoring X-Forwarded-Proto so HTTPS
+       reverse proxies never downgrade the self-call to http:// (which causes 301).
+    """
+    settings = get_settings()
+    configured = _normalize_mcp_url(settings.MCP_SERVER_URL)
+    if configured and configured != "http://127.0.0.1:8000/mcp":
+        return configured
+
+    if settings.RAILWAY_PUBLIC_DOMAIN.strip():
+        port = os.environ.get("PORT", "").strip()
+        if port.isdigit():
+            return f"http://127.0.0.1:{port}/mcp"
+        domain = settings._normalize_host(settings.RAILWAY_PUBLIC_DOMAIN)
+        if domain:
+            return f"https://{domain}/mcp"
+
+    base_url = str(request.base_url).rstrip("/")
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower()
+    if forwarded_proto == "https" and base_url.startswith("http://"):
+        base_url = "https://" + base_url[len("http://") :]
+    return _normalize_mcp_url(f"{base_url}/mcp")
 
 
 @router.get("/status", response_model=ChatStatusResponse)
@@ -163,10 +204,7 @@ async def chat_with_genie(
             code="NOT_AUTHENTICATED",
         )
 
-    settings = get_settings()
-    mcp_url = settings.MCP_SERVER_URL
-    if mcp_url == "http://127.0.0.1:8000/mcp":
-        mcp_url = f"{str(request.base_url).rstrip('/')}/mcp"
+    mcp_url = resolve_mcp_url(request)
 
     # Load or create conversation before calling Groq so unauthorized IDs fail fast with 404.
     conv = ensure_conversation_for_chat(db, current_user, payload.conversation_id)
