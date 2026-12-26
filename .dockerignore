@@ -1,0 +1,43 @@
+# Secrets & local environment files (NEVER bake into Docker image)
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Local SQLite databases
+*.db
+*.sqlite
+*.sqlite3
+backend/*.db
+
+# Python caches & virtual environments
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node & build artifacts (frontend is built inside Stage 1)
+node_modules/
+**/node_modules/
+frontend/dist/
+dist/
+build/
+*.tsbuildinfo
+
+# Git, IDE, logs & OS files
+.git/
+.vscode/
+.idea/
+*.log
+.DS_Store
+Thumbs.db
+backend/eval_reports/

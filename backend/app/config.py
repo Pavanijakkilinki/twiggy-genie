@@ -82,6 +82,10 @@ class Settings(BaseSettings):
     FALLBACK_MODEL: str = ""
 
     MCP_SERVER_URL: str = "http://127.0.0.1:8000/mcp"
+    # Comma-separated hostnames allowed to hit /mcp (DNS rebinding protection stays ON).
+    MCP_ALLOWED_HOSTS: str = ""
+    # Automatically injected by Railway for the service's public HTTPS domain.
+    RAILWAY_PUBLIC_DOMAIN: str = ""
 
     # AI Genie — Accurate Speech-to-Text (Groq Whisper)
     GROQ_WHISPER_MODEL: str = "whisper-large-v3"
@@ -151,7 +155,61 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> List[str]:
         """Parse comma-separated CORS origins into a clean list."""
-        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+        origins = [origin.strip().rstrip("/") for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+        railway_domain = self._normalize_host(self.RAILWAY_PUBLIC_DOMAIN)
+        if railway_domain:
+            railway_origin = f"https://{railway_domain}"
+            if railway_origin not in origins:
+                origins.append(railway_origin)
+        return origins
+
+    @staticmethod
+    def _normalize_host(value: str) -> str:
+        """Strip scheme, path, and trailing slashes from a host or URL string."""
+        raw = (value or "").strip()
+        if not raw:
+            return ""
+        if "://" in raw:
+            raw = raw.split("://", 1)[1]
+        return raw.split("/", 1)[0].strip().lower()
+
+    @property
+    def mcp_allowed_hosts_list(self) -> List[str]:
+        """Build allowed Host headers for MCP DNS rebinding protection."""
+        hosts: List[str] = [
+            "127.0.0.1",
+            "127.0.0.1:*",
+            "localhost",
+            "localhost:*",
+            "testserver",
+            "testserver:*",
+            "test",
+            "test:*",
+        ]
+        extras = [
+            *(h.strip() for h in self.MCP_ALLOWED_HOSTS.split(",") if h.strip()),
+            self.RAILWAY_PUBLIC_DOMAIN,
+            self.FRONTEND_BASE_URL,
+            *self.CORS_ORIGINS.split(","),
+        ]
+        for candidate in extras:
+            normalized = self._normalize_host(candidate)
+            if normalized and normalized not in hosts:
+                hosts.append(normalized)
+        return hosts
+
+    @property
+    def mcp_allowed_origins_list(self) -> List[str]:
+        """Build allowed Origin headers for MCP Streamable HTTP requests."""
+        origins: List[str] = list(self.cors_origins_list)
+        for extra in (
+            "http://127.0.0.1:8000",
+            "http://localhost:8000",
+            self.FRONTEND_BASE_URL.strip().rstrip("/"),
+        ):
+            if extra and extra not in origins:
+                origins.append(extra)
+        return origins
 
 
 @lru_cache()

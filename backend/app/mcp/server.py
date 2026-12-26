@@ -62,22 +62,13 @@ def create_mcp_server() -> FastMCP:
     """Create and configure a FastMCP server instance with all 8 exact tools."""
     settings = get_settings()
 
-    # Configure Streamable HTTP transport security to allow local dev hosts and
-    # ASGI test hosts while blocking unexpected Host headers.
+    # Configure Streamable HTTP transport security to allow local dev hosts,
+    # ASGI test hosts, and configured Railway/public domains while keeping
+    # DNS rebinding protection enabled.
     transport_security = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
-        allowed_hosts=[
-            "127.0.0.1",
-            "127.0.0.1:*",
-            "localhost",
-            "localhost:*",
-            "testserver",
-            "testserver:*",
-            "test",
-            "test:*",
-        ],
-        allowed_origins=settings.cors_origins_list
-        + ["http://127.0.0.1:8000", "http://localhost:8000"],
+        allowed_hosts=settings.mcp_allowed_hosts_list,
+        allowed_origins=settings.mcp_allowed_origins_list,
     )
 
     server = FastMCP(
