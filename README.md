@@ -300,3 +300,42 @@ See [EVALUATION.md](EVALUATION.md) for the report format, safety guarantees, and
 - **MCP Inspector:** Uses `npx @modelcontextprotocol/inspector` (requires Node.js on your machine to open the visual UI).
 - **Groq API key required for live chat:** `POST /api/chat` returns HTTP 503 (`AI_NOT_CONFIGURED`) until you place a valid `GROQ_API_KEY` in `backend/.env`.
 - **Cart removal/decrement in AI chat:** Because the MCP server strictly keeps the 8 specified tools (which include `add_to_cart`, not remove/update), decreasing quantity or removing items is performed on the Shopping Cart UI page.
+
+---
+
+## Safe Testing & Evaluator Login Instructions
+
+No real passwords, API keys, or default production admin credentials are committed in this repository. Evaluators can safely test every role:
+
+- **Customer account:** Open `/auth` and click **Create Account** (or call `POST /api/auth/register`), or generate an isolated evaluation user via `POST /api/eval/token` with `{ "diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500 }`.
+- **Restaurant Owner Portal (`/owner/login`):** Select **City → Restaurant → First Time Registration**, enter a personal email and self-created password, verify the 6-digit OTP (delivered via Brevo HTTPS API or Gmail SMTP), and approve the request from the Admin Dashboard.
+- **Admin Dashboard (`/admin/login`):** Configure `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `backend/.env` (or your host's environment variables); no Admin credentials are hardcoded.
+
+---
+
+## Feature Implementation Status
+
+| Feature Area | Status | Notes |
+| --- | --- | --- |
+| FastAPI backend, SQLite & catalog seeding (`R001`–`R120`, `D0001`–`D3000`) | **Implemented** | Idempotent via `backend/scripts/seed_database.py` |
+| Auth, JWT, user profiles & `POST /api/eval/token` | **Implemented** | `bcrypt` password hashing + isolated eval users |
+| MCP Streamable HTTP server (`/mcp`, exact 8 tools) | **Implemented** | Bearer JWT gate + DNS rebinding protection |
+| Guardrails (diet, Jain, allergens, closed restaurant, > ₹2,000 confirm, prompt injection) | **Implemented** | Enforced in backend services & MCP tools |
+| React + TypeScript + Vite + Tailwind frontend & SPA serving | **Implemented** | Served from FastAPI in single-service Docker/Railway build |
+| AI Genie chat, persistent history & multilingual (`en`, `te`, `hi`, `auto`) | **Implemented** | Groq primary + optional Gemini fallback |
+| Voice input (Groq Whisper STT) & response playback (Web Speech TTS) | **Implemented** | Editable transcript before sending |
+| Restaurant Owner Portal, Email OTP, Permanent Email Lock & Admin Dashboard | **Implemented** | Supports Brevo HTTPS API (cloud) & Gmail SMTP (local) |
+| Intent evaluation runner (`backend/scripts/evaluate_intents.py`) | **Implemented** | Runs all 40 intents in `backend/data/intents.json` against isolated temp DB (`40/40` passing) |
+| Live traffic / GPS delivery tracking | **Pending / Simulated** | Uses deterministic Haversine ETA & controlled status lifecycle |
+| Real payment gateway & SMS/push notifications | **Pending** | Out of scope for this challenge build |
+
+---
+
+## AI Usage Log
+
+| Component | Provider / Model | Purpose | Guardrails |
+| --- | --- | --- | --- |
+| AI Genie Chat (primary) | Groq (`openai/gpt-oss-120b`, fallback `openai/gpt-oss-20b`) | Understands natural-language English/Telugu/Hindi food-ordering requests and invokes the 8 MCP tools | Zero direct DB writes; all actions go through `/mcp` + code-level safety checks; untrusted catalog text notice |
+| AI Genie Chat (optional external fallback) | OpenAI-compatible API (e.g., Google Gemini `gemini-3.5-flash-lite`) | Automatic failover on HTTP 429 / 5xx / timeout without asking the user to retry | Same conversation context, system prompt, and turn-level idempotency ledger |
+| Speech-to-Text (voice input) | Groq Whisper (`whisper-large-v3`) via `POST /api/voice/transcribe` | Transcribes Telugu, Hindi, and Indian English audio into the editable chat composer | Never auto-sends; audio is processed in memory and not saved to disk |
+| Text-to-Speech (voice output) | Browser Web Speech Synthesis API | Optional client-side playback of AI chat replies | Text always remains visible alongside audio controls |
