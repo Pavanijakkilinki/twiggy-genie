@@ -29,6 +29,8 @@ def _isolate_smtp_in_tests(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "SMTP_USERNAME", "")
     monkeypatch.setattr(settings, "SMTP_PASSWORD", "")
     monkeypatch.setattr(settings, "SMTP_FROM_EMAIL", "")
+    monkeypatch.setattr(settings, "BREVO_API_KEY", "")
+    monkeypatch.setattr(settings, "BREVO_SENDER_EMAIL", "")
 
 
 @pytest.fixture()

@@ -415,7 +415,7 @@ def register_owner_account(
     otp_code, verify_url = issue_owner_email_verification(db, owner)
     email_sent = False
     smtp_err: Optional[str] = None
-    if settings.is_smtp_configured:
+    if settings.is_email_configured:
         email_sent, smtp_err = send_owner_verification_email_with_status(
             to_email=owner.email,
             owner_name=owner.name,
@@ -440,7 +440,7 @@ def register_owner_account(
             delivery_notice=None,
         )
 
-    if settings.is_smtp_configured and not email_sent:
+    if settings.is_email_configured and not email_sent:
         return OwnerRegisterResponse(
             message=(
                 "Registration saved, but we could not deliver the verification OTP email right now. "
@@ -624,7 +624,7 @@ def resend_owner_verification(
     )
 
     settings = get_settings()
-    email_configured = settings.is_smtp_configured
+    email_configured = settings.is_email_configured
     owner = db.scalar(
         select(RestaurantOwner)
         .options(joinedload(RestaurantOwner.restaurant))
@@ -844,7 +844,7 @@ def request_owner_password_reset(
     )
 
     settings = get_settings()
-    email_configured = settings.is_smtp_configured
+    email_configured = settings.is_email_configured
 
     owner = db.scalar(
         select(RestaurantOwner).where(
@@ -1426,7 +1426,7 @@ def approve_owner_registration(
     db.commit()
     db.refresh(owner)
 
-    if get_settings().is_smtp_configured:
+    if get_settings().is_email_configured:
         rlabel = (
             f"{owner.restaurant.name} ({owner.restaurant_id})"
             if owner.restaurant
@@ -1485,7 +1485,7 @@ def reject_owner_registration(
     db.commit()
     db.refresh(owner)
 
-    if get_settings().is_smtp_configured:
+    if get_settings().is_email_configured:
         rlabel = (
             f"{owner.restaurant.name} ({owner.restaurant_id})"
             if owner.restaurant
@@ -1513,7 +1513,7 @@ def invite_owner_password_setup(db: Session, owner_id: int) -> str:
         )
     _raw_token, reset_url = issue_owner_reset_token(db, owner, requested_ip="admin-invite")
     settings = get_settings()
-    if settings.is_smtp_configured:
+    if settings.is_email_configured:
         sent = send_owner_password_reset_email(owner.email, owner.name, reset_url)
         if sent:
             return f"Password-setup invite sent to {owner.email}."
@@ -1611,7 +1611,7 @@ def request_admin_owner_email_change(
 
     email_sent = False
     smtp_err: Optional[str] = None
-    if settings.is_smtp_configured:
+    if settings.is_email_configured:
         rlabel = (
             f"{owner.restaurant.name} ({owner.restaurant_id})"
             if owner.restaurant

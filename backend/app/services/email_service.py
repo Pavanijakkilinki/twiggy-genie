@@ -15,19 +15,96 @@ import smtplib
 import ssl
 from email.message import EmailMessage
 
+import httpx
+
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
+BREVO_EMAIL_API_URL = "https://api.brevo.com/v3/smtp/email"
+
+
+def _extract_body_parts(msg: EmailMessage) -> tuple[str, str]:
+    """Extract plain-text and HTML bodies from an EmailMessage."""
+    plain_part = msg.get_body(preferencelist=("plain",))
+    html_part = msg.get_body(preferencelist=("html",))
+    text_content = plain_part.get_content() if plain_part is not None else ""
+    html_content = html_part.get_content() if html_part is not None else ""
+    if not text_content and not html_content:
+        text_content = str(msg.get_content() or "")
+    return text_content, html_content
+
+
+def _send_via_brevo(msg: EmailMessage, purpose: str) -> tuple[bool, str | None]:
+    """Send an EmailMessage using Brevo's HTTPS Transactional Email API.
+
+    Uses `api-key` HTTP header. Never logs API keys, OTPs, reset links, or secrets.
+    """
+    settings = get_settings()
+    api_key = (settings.BREVO_API_KEY or "").strip()
+    sender_email = (settings.BREVO_SENDER_EMAIL or "").strip()
+    sender_name = (settings.BREVO_SENDER_NAME or "Twiggy Genie").strip() or "Twiggy Genie"
+    to_email = str(msg["To"] or "").strip()
+    subject = str(msg["Subject"] or "").strip()
+    text_content, html_content = _extract_body_parts(msg)
+
+    payload: dict = {
+        "sender": {"name": sender_name, "email": sender_email},
+        "to": [{"email": to_email}],
+        "subject": subject,
+    }
+    if html_content:
+        payload["htmlContent"] = html_content
+    if text_content:
+        payload["textContent"] = text_content
+
+    headers = {
+        "accept": "application/json",
+        "content-type": "application/json",
+        "api-key": api_key,
+    }
+
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.post(BREVO_EMAIL_API_URL, headers=headers, json=payload)
+    except (httpx.TimeoutException, httpx.RequestError) as exc:
+        logger.error("Brevo API delivery failed for %s email (%s)", purpose, type(exc).__name__)
+        return (
+            False,
+            "Could not deliver the email right now due to an email API connection error. Please try again.",
+        )
+
+    if 200 <= resp.status_code < 300:
+        logger.info("Brevo %s email accepted by API (HTTP %d)", purpose, resp.status_code)
+        return True, None
+
+    if resp.status_code in (401, 403):
+        logger.error(
+            "Brevo API authentication failed for %s email (HTTP %d)", purpose, resp.status_code
+        )
+        return (
+            False,
+            "Email service authentication failed. Verify BREVO_API_KEY and transactional email permissions.",
+        )
+
+    logger.error("Brevo API rejected %s email (HTTP %d)", purpose, resp.status_code)
+    return (
+        False,
+        f"Email service rejected the delivery request (HTTP {resp.status_code}). Please try again.",
+    )
+
 
 def _send_email_message(msg: EmailMessage, purpose: str) -> tuple[bool, str | None]:
-    """Send an EmailMessage over SMTP (TLS on 587 or SSL on 465).
+    """Send an EmailMessage via Brevo HTTPS API (preferred) or SMTP fallback.
 
     Returns (sent_ok, safe_error_reason). Never logs or returns secrets/OTPs.
     """
     settings = get_settings()
+    if settings.is_brevo_configured:
+        return _send_via_brevo(msg, purpose=purpose)
+
     if not settings.is_smtp_configured:
-        return False, "SMTP is not configured on the server."
+        return False, "Email delivery is not configured on the server."
 
     host = settings.SMTP_HOST.strip()
     port = int(settings.SMTP_PORT)
@@ -52,6 +129,7 @@ def _send_email_message(msg: EmailMessage, purpose: str) -> tuple[bool, str | No
                 if username and password:
                     server.login(username, password)
                 server.send_message(msg)
+        logger.info("SMTP %s email accepted by server", purpose)
         return True, None
     except smtplib.SMTPAuthenticationError:
         logger.error("SMTP authentication failed while sending %s email", purpose)
@@ -68,14 +146,18 @@ def _send_email_message(msg: EmailMessage, purpose: str) -> tuple[bool, str | No
 
 
 def _format_from_header() -> str:
-    sender = get_settings().effective_smtp_from_email
+    settings = get_settings()
+    if settings.is_brevo_configured:
+        name = (settings.BREVO_SENDER_NAME or "Twiggy Genie").strip() or "Twiggy Genie"
+        return f"{name} <{settings.BREVO_SENDER_EMAIL.strip()}>"
+    sender = settings.effective_smtp_from_email
     return f"Twiggy Genie Partner <{sender}>" if "<" not in sender else sender
 
 
 def send_owner_password_reset_email(to_email: str, owner_name: str, reset_url: str) -> bool:
     """Send a password reset email with plain-text + HTML body."""
     settings = get_settings()
-    if not settings.is_smtp_configured:
+    if not settings.is_email_configured:
         return False
 
     ttl = settings.OWNER_RESET_TOKEN_TTL_MINUTES
@@ -143,11 +225,11 @@ def send_owner_verification_email_with_status(
 ) -> tuple[bool, str | None]:
     """Send a professional HTML + plain-text 6-digit OTP & verification link email.
 
-    Returns (sent_ok, safe_error_reason). Never logs OTPs, tokens, or SMTP secrets.
+    Returns (sent_ok, safe_error_reason). Never logs OTPs, tokens, or email secrets.
     """
     settings = get_settings()
-    if not settings.is_smtp_configured:
-        return False, "SMTP is not configured on the server."
+    if not settings.is_email_configured:
+        return False, "Email delivery is not configured on the server."
 
     ttl = settings.OWNER_OTP_TTL_MINUTES
     safe_name = html.escape(owner_name)
@@ -257,9 +339,9 @@ def send_owner_status_email(
     approved: bool,
     notes: str | None = None,
 ) -> bool:
-    """Notify an owner when Admin approves or rejects their registration (if SMTP configured)."""
+    """Notify an owner when Admin approves or rejects their registration (if email configured)."""
     settings = get_settings()
-    if not settings.is_smtp_configured:
+    if not settings.is_email_configured:
         return False
 
     status_word = "Approved" if approved else "Rejected"
@@ -350,8 +432,8 @@ def send_owner_email_change_otp_email(
 ) -> tuple[bool, str | None]:
     """Send a 6-digit OTP to verify a new email during an Admin-authorized email change."""
     settings = get_settings()
-    if not settings.is_smtp_configured:
-        return False, "SMTP is not configured on the server."
+    if not settings.is_email_configured:
+        return False, "Email delivery is not configured on the server."
 
     ttl = settings.OWNER_OTP_TTL_MINUTES
     safe_name = html.escape(owner_name)

@@ -435,3 +435,125 @@ def test_otp_resend_invalidates_previous_stores_hash_only_and_enforces_expiry(
     )
     assert rej_resend.status_code == 200
     assert len(captured_otps) == before_count
+
+
+def test_brevo_https_api_sends_otp_and_takes_priority_over_smtp(monkeypatch, caplog) -> None:
+    import httpx
+
+    settings = get_settings()
+    fake_key = "xkeysib-" + "k" * 32
+    monkeypatch.setattr(settings, "BREVO_API_KEY", fake_key)
+    monkeypatch.setattr(settings, "BREVO_SENDER_EMAIL", "verified.sender@gmail.com")
+    monkeypatch.setattr(settings, "BREVO_SENDER_NAME", "Twiggy Genie")
+    # Also set SMTP to prove Brevo HTTPS API is preferred over SMTP on Railway
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.gmail.com")
+    monkeypatch.setattr(settings, "SMTP_USERNAME", "smtp.user@gmail.com")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "abcdefghijklmnop")
+    monkeypatch.setattr(settings, "SMTP_FROM_EMAIL", "smtp.user@gmail.com")
+
+    assert settings.is_brevo_configured is True
+    assert settings.is_email_configured is True
+
+    captured: dict = {}
+
+    def fake_post(self, url: str, *, headers=None, json=None):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["json"] = json
+        return httpx.Response(201, json={"messageId": "<msg-123@brevo>"})
+
+    def fail_smtp(*args, **kwargs):
+        raise AssertionError("SMTP must NOT be called when Brevo is configured")
+
+    monkeypatch.setattr(httpx.Client, "post", fake_post)
+    monkeypatch.setattr(smtplib, "SMTP", fail_smtp)
+
+    with caplog.at_level(logging.INFO):
+        ok, err = email_service.send_owner_verification_email_with_status(
+            to_email="owner.target@gmail.com",
+            owner_name="Vamsi",
+            restaurant_label="Chaat Hub 1 (R001)",
+            otp_code="654321",
+            verify_url="https://example.up.railway.app/owner/verify-email?token=tok",
+        )
+
+    assert ok is True
+    assert err is None
+    assert captured["url"] == "https://api.brevo.com/v3/smtp/email"
+    assert captured["headers"]["api-key"] == fake_key
+    assert captured["json"]["sender"] == {
+        "name": "Twiggy Genie",
+        "email": "verified.sender@gmail.com",
+    }
+    assert captured["json"]["to"] == [{"email": "owner.target@gmail.com"}]
+    assert "654321" in captured["json"]["htmlContent"]
+    assert "654321" in captured["json"]["textContent"]
+    assert "Brevo owner_verification email accepted by API" in caplog.text
+    assert fake_key not in caplog.text
+    assert "654321" not in caplog.text
+
+
+def test_brevo_api_errors_do_not_leak_secrets_or_otp(monkeypatch, caplog) -> None:
+    import httpx
+
+    settings = get_settings()
+    fake_key = "xkeysib-" + "z" * 32
+    secret_otp = "884422"
+    monkeypatch.setattr(settings, "BREVO_API_KEY", fake_key)
+    monkeypatch.setattr(settings, "BREVO_SENDER_EMAIL", "verified.sender@gmail.com")
+    monkeypatch.setattr(settings, "BREVO_SENDER_NAME", "Twiggy Genie")
+
+    # 401 auth failure
+    monkeypatch.setattr(
+        httpx.Client,
+        "post",
+        lambda self, url, **kwargs: httpx.Response(401, json={"message": "Key not found"}),
+    )
+    with caplog.at_level(logging.ERROR):
+        ok, err = email_service.send_owner_verification_email_with_status(
+            to_email="owner.target@gmail.com",
+            owner_name="Vamsi",
+            restaurant_label="Chaat Hub 1 (R001)",
+            otp_code=secret_otp,
+            verify_url="https://example.up.railway.app/owner/verify-email?token=sec",
+        )
+    assert ok is False
+    assert err is not None
+    assert "BREVO_API_KEY" in err
+    assert fake_key not in err
+    assert secret_otp not in err
+    assert fake_key not in caplog.text
+    assert secret_otp not in caplog.text
+
+    # 500 provider error
+    monkeypatch.setattr(
+        httpx.Client,
+        "post",
+        lambda self, url, **kwargs: httpx.Response(500, json={"message": "Server error"}),
+    )
+    ok2, err2 = email_service.send_owner_verification_email_with_status(
+        to_email="owner.target@gmail.com",
+        owner_name="Vamsi",
+        restaurant_label="Chaat Hub 1 (R001)",
+        otp_code=secret_otp,
+        verify_url="https://example.up.railway.app/owner/verify-email?token=sec",
+    )
+    assert ok2 is False
+    assert "HTTP 500" in (err2 or "")
+
+    # Network error
+    def boom(self, url, **kwargs):
+        raise httpx.ConnectError("connection reset")
+
+    monkeypatch.setattr(httpx.Client, "post", boom)
+    ok3, err3 = email_service.send_owner_verification_email_with_status(
+        to_email="owner.target@gmail.com",
+        owner_name="Vamsi",
+        restaurant_label="Chaat Hub 1 (R001)",
+        otp_code=secret_otp,
+        verify_url="https://example.up.railway.app/owner/verify-email?token=sec",
+    )
+    assert ok3 is False
+    assert "connection error" in (err3 or "").lower()
+    assert fake_key not in (err3 or "")
+    assert secret_otp not in (err3 or "")

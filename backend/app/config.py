@@ -105,6 +105,11 @@ class Settings(BaseSettings):
     SMTP_FROM_EMAIL: str = ""
     SMTP_USE_TLS: bool = True
 
+    # Brevo HTTPS Transactional Email API (recommended for Railway / cloud hosts blocking SMTP)
+    BREVO_API_KEY: str = ""
+    BREVO_SENDER_EMAIL: str = ""
+    BREVO_SENDER_NAME: str = "Twiggy Genie"
+
     # Admin Portal (Owner Registration Approval)
     ADMIN_EMAIL: str = ""
     ADMIN_PASSWORD: str = ""
@@ -113,6 +118,11 @@ class Settings(BaseSettings):
     def is_admin_configured(self) -> bool:
         """Return True if Admin credentials are configured in environment."""
         return bool(self.ADMIN_EMAIL.strip() and self.ADMIN_PASSWORD)
+
+    @property
+    def is_brevo_configured(self) -> bool:
+        """Return True when Brevo HTTPS API key and verified sender email are configured."""
+        return bool((self.BREVO_API_KEY or "").strip() and (self.BREVO_SENDER_EMAIL or "").strip())
 
     @property
     def effective_smtp_from_email(self) -> str:
@@ -131,6 +141,11 @@ class Settings(BaseSettings):
         if "gmail.com" in host.lower():
             return bool(user and pw)
         return True
+
+    @property
+    def is_email_configured(self) -> bool:
+        """Return True when either Brevo HTTPS API or SMTP delivery is configured."""
+        return self.is_brevo_configured or self.is_smtp_configured
 
     @field_validator("DATABASE_URL", mode="after")
     @classmethod
